@@ -1,4 +1,17 @@
 .env
+.env.*
+!.env.example
 users.db
+users.db-*
 test2.php
 add_user.php
+
+# Keep verification scripts, device samples, and reports local.
+/test*.php
+/tests/
+/qa/
+/sample_data*
+/live_test_results*.json
+/test-results/
+/playwright-report/
+/screenshots/

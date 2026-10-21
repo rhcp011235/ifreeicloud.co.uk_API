@@ -1,0 +1,3 @@
+<FilesMatch "^(\.env(?:\..*)?|users\.db(?:-(?:wal|shm|journal))?)$">
+    Require all denied
+</FilesMatch>

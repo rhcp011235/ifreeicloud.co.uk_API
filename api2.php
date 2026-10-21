@@ -1,232 +1,72 @@
 <?php
+declare(strict_types=1);
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/checks.php';
 
-// Function to load environment variables from .env file
-function loadEnv($path) {
-    if (!file_exists($path)) {
-        throw new Exception('.env file not found');
+$json = ($_GET['action'] ?? '') === 'get_balances' || ($_GET['format'] ?? '') === 'json';
+require_login($json);
+$csrf = $_SESSION['csrf_token'] ?? '';
+// Release the session lock before waiting on the provider.
+session_write_close();
+
+try {
+    $keys = load_api_keys();
+    $client = new IfreeClient();
+    if (($_GET['action'] ?? '') === 'get_balances') {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode(['success' => true, 'balances' => $client->balances($keys)]);
+        exit;
     }
-
-    $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    $apiKeys = [];
-
-    foreach ($lines as $line) {
-        if (strpos(trim($line), '#') === 0) {
-            continue;
-        }
-
-        list($name, $value) = explode('=', $line, 2);
-        $name = trim($name);
-        $value = trim($value);
-
-        if (!array_key_exists($name, $_SERVER) && !array_key_exists($name, $_ENV)) {
-            putenv(sprintf('%s=%s', $name, $value));
-            $_ENV[$name] = $value;
-            $_SERVER[$name] = $value;
-        }
-
-        // Collect all API keys
-        if (strpos($name, 'API_KEY') === 0) {
-            $apiKeys[$name] = $value;
-        }
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        header('Location: index2.php');
+        exit;
     }
-
-    return $apiKeys;
-}
-
-// Load environment variables and get all API keys
-$apiKeys = loadEnv(__DIR__ . '/.env');
-
-// Handle the request to get balances
-if (isset($_GET['action']) && $_GET['action'] === 'get_balances') {
-    $balances = [];
-
-    foreach ($apiKeys as $keyName => $apiKey) {
-        $balance = check_balance_for_key($apiKey);
-        $balances[] = [
-            'key' => $keyName,
-            'balance' => $balance
-        ];
+    if (!is_string($_POST['csrf_token'] ?? null) || $csrf === ''
+        || !hash_equals($csrf, $_POST['csrf_token'])) {
+        http_response_code(403);
+        throw new InvalidArgumentException('Your form expired. Return to the form and try again.');
     }
-
-    echo json_encode([
-        'success' => true,
-        'balances' => $balances
-    ]);
-    exit;
-}
-
-// Function to check balance for a given API key
-function check_balance_for_key($apiKey) {
-    $myCheck = [
-        "key" => $apiKey,
-        "accountinfo" => "balance"
-    ];
-
-    $ch = curl_init("https://api.ifreeicloud.co.uk");
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $myCheck);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, TRUE);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 60);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
-    $myResult = json_decode(curl_exec($ch));
-    $httpcode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($httpcode != 200) {
-        return "Error: HTTP Code $httpcode";
-    } elseif ($myResult->success !== true) {
-        return "Error: $myResult->error";
+    $selectedKey = $_POST['api-key'] ?? null;
+    if (!is_string($selectedKey) || !isset($keys[$selectedKey])) {
+        throw new InvalidArgumentException('Select a configured API key.');
+    }
+    if (!is_string($_POST['imeis'] ?? null)) {
+        throw new InvalidArgumentException('Enter an IMEI or serial number.');
+    }
+    $identifiers = parse_identifiers($_POST['imeis']);
+    $start = microtime(true);
+    $results = check_devices($client, $keys[$selectedKey], $identifiers, ($_POST['include_model'] ?? '') === '1');
+    try {
+        $balance = $client->balance($keys[$selectedKey]);
+    } catch (RuntimeException $error) {
+        $balance = 'Unavailable: ' . $error->getMessage();
+    }
+    if ($json) {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode([
+            'success' => true, 'results' => $results, 'balance' => $balance,
+            'seconds' => round(microtime(true) - $start, 3),
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     } else {
-        return $myResult->response; // Human-readable balance
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+        require __DIR__ . '/results.php';
     }
-}
-
-// Handle IMEI submission
-if (isset($_POST['imeis']) && isset($_POST['api-key'])) {
-    $selectedApiKey = $_POST['api-key'];
-    $imeis = preg_split('/\s+/', trim($_POST['imeis']));
-
-    // Start styled output
-    echo "<!DOCTYPE html>
-    <html lang='en'>
-    <head>
-        <meta charset='UTF-8'>
-        <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-        <title>IMEI Check Results</title>
-        <style>
-            body {
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-                background-color: #f4f4f4;
-                padding: 20px;
-            }
-            .result-container {
-                background: #fff;
-                padding: 20px;
-                border-radius: 8px;
-                box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-                margin-bottom: 20px;
-            }
-            h2 {
-                color: #333;
-                margin-bottom: 10px;
-            }
-            p {
-                color: #555;
-                margin: 5px 0;
-            }
-            .error {
-                color: #ff0000;
-                font-weight: bold;
-            }
-        </style>
-    </head>
-    <body>";
-
-    foreach ($imeis as $imei) {
-        $myCheck = [
-            "service" => 4, // FMI ON / OFF CHECK $0.1 each check
-            "imei" => $imei,
-            "key" => $apiKeys[$selectedApiKey] // Use the selected API key
-        ];
-
-        // Check model
-        echo "<div class='result-container'>";
-        echo "<h3>Model Information</h3>";
-        echo "<p>";
-        check_model($myCheck);
-        echo "</p>";
-
-        // Check FMI status
-        echo "<h3>FMI Status</h3>";
-        echo "<p>";
-        check_imei($myCheck);
-        echo "</p>";
-        echo "</div>";
+} catch (Throwable $error) {
+    if (http_response_code() < 400) {
+        http_response_code($error instanceof InvalidArgumentException ? 400 : 502);
     }
-
-    echo "<div class='result-container'>";
-    echo "<h3>API Key Balance</h3>";
-    echo "<p>";
-    echo check_balance_for_key($apiKeys[$selectedApiKey]);
-    echo "</p>";
-    echo "</div>";
-
-        
-    // End styled output
-    echo "</body>
-    </html>";
-}
-
-function check_imei($myCheck) {
-    $ch = curl_init("https://api.ifreeicloud.co.uk");
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $myCheck);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, TRUE);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 60);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
-    $myResult = json_decode(curl_exec($ch));
-    $httpcode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($httpcode != 200) {
-        echo "<span class='error'>Error: HTTP Code $httpcode</span>";
-    } elseif ($myResult->success !== true) {
-        echo "<span class='error'>Error: $myResult->error</span>";
+    $message = $error instanceof InvalidArgumentException || $error instanceof RuntimeException
+        ? $error->getMessage() : 'Unable to process the request.';
+    if ($json) {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['success' => false, 'error' => $message]);
     } else {
-        // Format the response
-        $response = $myResult->response;
-
-        // Strip HTML tags for easier processing
-        $responsePlain = strip_tags($response);
-
-        // Normalize newlines
-        $responsePlain = str_replace("\r", "", $responsePlain);
-
-        // Add ✅ for "Find My: ON" and ❌ for "Find My: OFF"
-        if (strpos($responsePlain, "Find My: ON") !== false) {
-            $response = str_replace("Find My: <span style=\"color:red;\">ON</span>", "Find My: ON ❌", $response);
-        } elseif (strpos($responsePlain, "Find My: OFF") !== false) {
-            $response = str_replace("Find My: <span style=\"color:green;\">OFF</span>", "Find My: OFF ✅", $response);
-        }
-
-        // Output the formatted response
-        echo nl2br($response); // Preserve line breaks in HTML
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Find My check</title><link rel="stylesheet" href="app.css"><main class="shell"><section class="card"><h1>Unable to check.</h1><p class="error">'
+            . escape_html($message) . '</p><a href="index2.php">Return to the form &rarr;</a></section></main></html>';
     }
 }
-
-
-
-// Function to check model
-function check_model($myCheck) {
-    global $apiKeys;
-
-    // Add error checking for required keys
-    if (!isset($myCheck['key']) || !isset($myCheck['imei'])) 
-    {
-        throw new Exception("Missing required keys: 'key' or 'imei'");
-    }
-
-    $myCheck2 = [
-        "key" => $myCheck['key'], // Use the selected API key
-        "service"  => '0',
-        "imei" => $myCheck['imei']
-    ];
-
-    
-    $ch = curl_init("https://api.ifreeicloud.co.uk");
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $myCheck2);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, TRUE);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 60);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
-    $myResult = json_decode(curl_exec($ch));
-    $httpcode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($httpcode != 200) {
-        echo "<span class='error'>Error: HTTP Code $httpcode</span>";
-    } elseif ($myResult->success !== true) {
-        echo "<span class='error'>Error: $myResult->error</span>";
-    } else {
-        echo $myResult->object->model;
-    }
-        
-}
-?>

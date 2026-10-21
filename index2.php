@@ -1,8 +1,15 @@
 <?php
-session_start();
-if (!isset($_SESSION['user'])) {
-    header('Location: login.php'); // Redirect to login if not authenticated
-    exit;
+declare(strict_types=1);
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/config.php';
+require_login();
+$csrfToken = $_SESSION['csrf_token'] ??= bin2hex(random_bytes(32));
+session_write_close();
+try {
+    $keyNames = array_keys(load_api_keys());
+} catch (RuntimeException $error) {
+    $keyNames = [];
+    $configError = $error->getMessage();
 }
 ?>
 <!DOCTYPE html>
@@ -10,127 +17,94 @@ if (!isset($_SESSION['user'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>IMEI Submission Form</title>
-    <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            height: 100vh;
-            background-color: #f4f4f4;
-            margin: 0;
-        }
-        .form-container {
-            background: #fff;
-            padding: 30px;
-            border-radius: 12px;
-            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-            width: 90%;
-            max-width: 400px;
-        }
-        label {
-            font-size: 16px;
-            margin-bottom: 8px;
-            display: block;
-        }
-        textarea {
-            width: 100%;
-            height: 100px;
-            padding: 12px;
-            margin-bottom: 16px;
-            border: 1px solid #ccc;
-            border-radius: 8px;
-            resize: vertical;
-            font-size: 16px;
-        }
-        select {
-            width: 100%;
-            padding: 12px;
-            margin-bottom: 16px;
-            border: 1px solid #ccc;
-            border-radius: 8px;
-            font-size: 16px;
-        }
-        button {
-            background-color: #007AFF;
-            color: white;
-            padding: 12px 20px;
-            border: none;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 16px;
-            width: 100%;
-        }
-        button:hover {
-            background-color: #005BB5;
-        }
-        .balance-info {
-            margin-bottom: 20px;
-            font-size: 14px;
-            color: #555;
-        }
-    </style>
+    <title>Find My Check</title>
+    <link rel="stylesheet" href="app.css">
 </head>
 <body>
-    <div class="form-container">
-        <!-- Display API Key Balances -->
-        <div class="balance-info" id="balance-info">
-            <h3>API Key Balances</h3>
-            <p>Loading balances...</p>
-        </div>
-
-        <!-- Form for IMEI Submission -->
-        <form action="api2.php" method="post">
-            <label for="api-key">Select API Key:</label>
-            <select id="api-key" name="api-key" required>
-                <option value="">-- Select an API Key --</option>
-                <!-- Options will be populated dynamically -->
-            </select>
-
-            <label for="imeis">Enter IMEIs:</label>
-            <textarea id="imeis" name="imeis" placeholder="Enter IMEIs here..." required></textarea>
-
-            <button type="submit">Submit</button>
+<main class="shell">
+    <div class="masthead"><span class="brand-mark" aria-hidden="true"></span>Find My Check</div>
+    <header class="heading">
+        <h1>A little more clarity.</h1>
+        <p class="subtitle">Check a device’s Find My status with just its IMEI or serial number.</p>
+    </header>
+    <section class="card">
+        <form action="api2.php" method="post" id="check-form">
+            <input type="hidden" name="csrf_token" value="<?= escape_html($csrfToken) ?>">
+            <div class="field">
+                <label for="api-key">Account</label>
+                <select id="api-key" name="api-key" required>
+                    <option value="">Choose an API key</option>
+                    <?php foreach ($keyNames as $name): ?>
+                    <option value="<?= escape_html($name) ?>"><?= escape_html($name) ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <p class="help" id="balance-info" role="status" aria-live="polite"><?= isset($configError) ? escape_html($configError) : 'Keys are ready. Loading balances…' ?></p>
+            </div>
+            <div class="field">
+                <label for="imeis">IMEI or serial number</label>
+                <textarea id="imeis" name="imeis" placeholder="Enter an IMEI or serial number" spellcheck="false" autocapitalize="characters" required></textarea>
+                <p class="help">One identifier per device. For multiple devices, use a new line or comma.</p>
+            </div>
+            <label class="check-label">
+                <input type="checkbox" name="include_model" value="1" checked>
+                Include model information
+            </label>
+            <button type="submit" class="full-width" id="submit-button" <?= $keyNames === [] ? 'disabled' : '' ?>>Check Find My status</button>
+            <p class="help" id="lookup-info" role="status" aria-live="polite">Checks use your selected account’s balance.</p>
         </form>
-    </div>
-
-    <script>
-        // Fetch API key balances and populate the dropdown
-        async function fetchBalances() {
-            try {
-                const response = await fetch('api2.php?action=get_balances');
-                const data = await response.json();
-
-                if (data.success) {
-                    const balanceInfo = document.getElementById('balance-info');
-                    const apiKeySelect = document.getElementById('api-key');
-
-                    // Clear existing content
-                    balanceInfo.innerHTML = '<h3>API Key Balances</h3>';
-                    apiKeySelect.innerHTML = '<option value="">-- Select an API Key --</option>';
-
-                    // Display balances and populate dropdown
-                    data.balances.forEach((balance, index) => {
-                        // Add balance info
-                       // balanceInfo.innerHTML += `<p><strong>${balance.key}:</strong> ${balance.balance}</p>`;
-
-                        // Add option to dropdown
-                        const option = document.createElement('option');
-                        option.value = balance.key;
-                        option.textContent = `${balance.key} (${balance.balance})`;
-                        apiKeySelect.appendChild(option);
-                    });
-                } else {
-                    document.getElementById('balance-info').innerHTML = `<p>Error: ${data.error}</p>`;
-                }
-            } catch (error) {
-                document.getElementById('balance-info').innerHTML = `<p>Error fetching balances: ${error.message}</p>`;
-            }
+    </section>
+    <p class="footer-note">Find My status is separate from carrier or SIM lock status.</p>
+</main>
+<script>
+    const select = document.getElementById('api-key');
+    const balanceInfo = document.getElementById('balance-info');
+    const names = new Set(Array.from(select.options, option => option.value));
+    let balances = new Map();
+    function singleLine(value) {
+        return value.replace(/\s*[\r\n]+\s*/g, ' · ');
+    }
+    function balanceLabel(value) {
+        const available = value.match(/Available Balance:\s*(\$\s*-?[\d.,]+)/i);
+        return available ? available[1] + ' available' : singleLine(value);
+    }
+    function updateSelectedBalance() {
+        if (balances.has(select.value)) {
+            balanceInfo.textContent = singleLine(balances.get(select.value));
         }
-
-        // Fetch balances when the page loads
-        fetchBalances();
-    </script>
+    }
+    select.addEventListener('change', updateSelectedBalance);
+    async function fetchBalances() {
+        try {
+            const response = await fetch('api2.php?action=get_balances', { cache: 'no-store' });
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                throw new Error(data.error || 'Balances unavailable.');
+            }
+            balances = new Map(data.balances.map(row => [row.key, row.balance]));
+            for (const option of select.options) {
+                if (option.value && names.has(option.value) && balances.has(option.value)) {
+                    option.textContent = option.value + ' — ' + balanceLabel(balances.get(option.value));
+                }
+            }
+            balanceInfo.textContent = 'Balances updated. Choose an account to get started.';
+            updateSelectedBalance();
+        } catch (error) {
+            balanceInfo.textContent = 'Balances unavailable. You can still select an account. ' + error.message;
+        }
+    }
+    if (select.options.length > 1) fetchBalances();
+    document.getElementById('check-form').addEventListener('submit', () => {
+        const button = document.getElementById('submit-button');
+        button.disabled = true;
+        button.textContent = 'Checking…';
+        document.getElementById('lookup-info').textContent = 'Waiting for the provider. Results may take a little while. Please keep this page open.';
+    });
+    window.addEventListener('pageshow', event => {
+        const button = document.getElementById('submit-button');
+        if (select.options.length > 1) button.disabled = false;
+        button.textContent = 'Check Find My status';
+        if (event.persisted) fetchBalances();
+    });
+</script>
 </body>
 </html>
